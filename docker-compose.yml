@@ -24,11 +24,12 @@ services:
     volumes:
       - ./backend:/usr/src/app
     environment:
-      DB_USER:     user
-      DB_PASSWORD: password
-      DB_HOST:     postgres   
-      DB_PORT:     "5432"
-      DB_NAME:     churn_db
+      MODEL_PATH: "/usr/src/app/model.pkl"
+      DB_USER: "user"
+      DB_PASSWORD: "password"
+      DB_HOST: "postgres"
+      DB_PORT: "5432"
+      DB_NAME: "churn_db"
 
   frontend:
     build: ./frontend

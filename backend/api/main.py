@@ -1,20 +1,30 @@
 # backend/main.py
 
 from typing import List
+from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, conint, confloat, constr
 import pickle
 import pandas as pd
+import os
 
 app = FastAPI(title="Customer Churn Prediction API")
 
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+MODEL_PATH = os.environ.get('MODEL_PATH', str(BASE_DIR / 'model.pkl'))
+
+model = None
+load_error = None
+
 # --- Load the Trained Model ---
 try:
-    with open('model.pkl', 'rb') as f:
+    with open(MODEL_PATH, 'rb') as f:
         model = pickle.load(f)
+    print(f"Model loaded successfully from: {MODEL_PATH}")
 except Exception as e:
-    model = None
-    print("Error loading the model:", e)
+    load_error = str(e)
+    print(f"Error loading the model from {MODEL_PATH}: {e}")
 
 # --- Define Input Schema ---
 class CustomerInput(BaseModel):
@@ -89,12 +99,15 @@ def make_feature_df(data: CustomerInput) -> pd.DataFrame:
 @app.post("/predict")
 async def predict_churn(data: CustomerInput):
     if model is None:
-        raise HTTPException(status_code=503, detail="Model not loaded")
+        error_detail = {"error": "Model not loaded", "model_path": MODEL_PATH}
+        if load_error:
+            error_detail["load_error"] = load_error
+        raise HTTPException(status_code=503, detail=error_detail)
 
     try:
         df = make_feature_df(data)
         proba = model.predict_proba(df)[0, 1]
-        threshold = 0.5  # or your tuned threshold
+        threshold = 0.5
         prediction = "Yes" if proba >= threshold else "No"
         return {"prediction": prediction, "probability": proba}
 
@@ -104,4 +117,9 @@ async def predict_churn(data: CustomerInput):
 # --- Health Check ---
 @app.get("/health")
 async def health():
-    return {"status": "ok"}
+    response = {"status": "ok"}
+    response["model_loaded"] = model is not None
+    response["model_path"] = MODEL_PATH
+    if model is None and load_error:
+        response["load_error"] = load_error
+    return response
