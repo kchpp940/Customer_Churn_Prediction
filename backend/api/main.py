@@ -1,70 +1,23 @@
 # backend/main.py
 
-import os
-import threading
+from typing import List
+from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, conint, confloat, constr
 import pickle
 import pandas as pd
-from typing import List, Optional
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, conint, confloat, constr
 
 app = FastAPI(title="Customer Churn Prediction API")
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MODEL_FILE = os.path.join(BASE_DIR, 'model.pkl')
+# --- Load the Trained Model ---
+try:
+    with open('model.pkl', 'rb') as f:
+        model = pickle.load(f)
+except Exception as e:
+    model = None
+    print("Error loading the model:", e)
 
-model_lock = threading.Lock()
-model = None
-model_last_modified: Optional[float] = None
-
-def load_model():
-    global model, model_last_modified
-    
-    with model_lock:
-        if not os.path.exists(MODEL_FILE):
-            model = None
-            model_last_modified = None
-            raise HTTPException(
-                status_code=503,
-                detail=f"Model file not found: {MODEL_FILE}"
-            )
-        
-        try:
-            current_mtime = os.path.getmtime(MODEL_FILE)
-            
-            if model_last_modified is not None and current_mtime <= model_last_modified:
-                return
-            
-            with open(MODEL_FILE, 'rb') as f:
-                loaded_model = pickle.load(f)
-            
-            model = loaded_model
-            model_last_modified = current_mtime
-            
-        except pickle.UnpicklingError as e:
-            model = None
-            model_last_modified = None
-            raise HTTPException(
-                status_code=503,
-                detail=f"Invalid model format: {str(e)}"
-            )
-        except Exception as e:
-            model = None
-            model_last_modified = None
-            raise HTTPException(
-                status_code=503,
-                detail=f"Failed to load model: {str(e)}"
-            )
-
-@app.on_event("startup")
-async def startup_event():
-    try:
-        load_model()
-        print(f"✅ Model loaded successfully from {MODEL_FILE}")
-    except HTTPException as e:
-        print(f"⚠️ {e.detail}")
-        print("   The /predict endpoint will return errors until a valid model is trained.")
-
+# --- Define Input Schema ---
 class CustomerInput(BaseModel):
     tenure:        conint(ge=0)
     monthly_charges: confloat(ge=0.0)
@@ -124,33 +77,71 @@ def make_feature_df(data: CustomerInput) -> pd.DataFrame:
     ]
     return pd.DataFrame([d], columns=cols)
 
+# --- Prediction Endpoint ---
 @app.post("/predict")
 async def predict_churn(data: CustomerInput):
-    load_model()
-    
     if model is None:
-        raise HTTPException(
-            status_code=503,
-            detail=f"Model unavailable at {MODEL_FILE}"
-        )
+        raise HTTPException(status_code=503, detail="Model not loaded")
 
     try:
         df = make_feature_df(data)
         proba = model.predict_proba(df)[0, 1]
         threshold = 0.5
         prediction = "Yes" if proba >= threshold else "No"
-        return {
-            "prediction": prediction,
-            "probability": float(proba)
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Prediction error: {str(e)}"
-        )
+        return {"prediction": prediction, "probability": proba}
 
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Prediction error: {e}")
+
+# --- Health Check ---
 @app.get("/health")
 async def health():
     return {"status": "ok"}
+
+# --- Retrain Endpoint ---
+@app.post("/retrain")
+async def retrain(file: UploadFile = File(...)):
+    from .train_model import train_model_from_csv
+
+    try:
+        file_bytes = await file.read()
+        if not file_bytes:
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "success": False,
+                    "error": "Empty file uploaded"
+                }
+            )
+
+        result = train_model_from_csv(file_bytes)
+
+        global model
+        try:
+            with open('model.pkl', 'rb') as f:
+                model = pickle.load(f)
+        except Exception as e:
+            print("Warning: Failed to reload model after retrain:", e)
+
+        return {
+            "success": True,
+            "accuracy": result.get("accuracy"),
+            "classification_report": result.get("classification_report")
+        }
+
+    except ValueError as e:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "success": False,
+                "error": str(e)
+            }
+        )
+    except Exception as e:
+        return JSONResponse(
+            status_code=500,
+            content={
+                "success": False,
+                "error": f"Training error: {e}"
+            }
+        )
