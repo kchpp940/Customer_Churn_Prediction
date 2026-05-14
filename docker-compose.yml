@@ -46,6 +46,7 @@ services:
       DB_PASSWORD: password
       DB_PORT:     "5432"
       DB_NAME:     churn_db
+      API_URL:     http://backend:8000
 
 volumes:
   pgdata:
