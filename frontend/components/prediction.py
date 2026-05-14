@@ -1,9 +1,9 @@
 import streamlit as st
-import sys
+import requests
 import os
 
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from utils import API_URL, api_request
+# Try to read from the environment, defaulting to the Compose service name:
+API_URL = os.getenv("API_URL", "http://backend:8000")
 
 def prediction_form():
     st.header("🔮 Customer Churn Prediction")
@@ -104,15 +104,15 @@ def prediction_form():
                 "payment_method": payment_method,
                 "services_list": services_list
             }
-            response, error_msg = api_request('post', '/predict', json=payload)
-            
-            if error_msg:
-                st.error(error_msg)
-            elif response.status_code == 200:
-                result = response.json()
-                st.success(
-                    f"**Prediction:** {result['prediction']}  \n"
-                    f"**Churn Probability:** {result['probability']:.2%}"
-                )
-            else:
-                st.error(f"Prediction failed ({response.status_code}): {response.text}")
+            try:
+                response = requests.post(f"{API_URL}/predict", json=payload)
+                if response.status_code == 200:
+                    result = response.json()
+                    st.success(
+                        f"**Prediction:** {result['prediction']}  \n"
+                        f"**Churn Probability:** {result['probability']:.2%}"
+                    )
+                else:
+                    st.error(f"Prediction failed ({response.status_code}): {response.text}")
+            except Exception as e:
+                st.error(f"Error: {e}")

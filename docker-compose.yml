@@ -13,6 +13,12 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./postgres/create_schema.sql:/docker-entrypoint-initdb.d/create_schema.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U user -d churn_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   backend:
     build: ./backend
@@ -20,16 +26,16 @@ services:
     ports:
       - "8000:8000"
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
     volumes:
       - ./backend:/usr/src/app
     environment:
-      MODEL_PATH: "/usr/src/app/model.pkl"
-      DB_USER: "user"
-      DB_PASSWORD: "password"
-      DB_HOST: "postgres"
-      DB_PORT: "5432"
-      DB_NAME: "churn_db"
+      DB_USER:     user
+      DB_PASSWORD: password
+      DB_HOST:     postgres
+      DB_PORT:     "5432"
+      DB_NAME:     churn_db
 
   frontend:
     build: ./frontend
@@ -46,7 +52,6 @@ services:
       DB_PASSWORD: password
       DB_PORT:     "5432"
       DB_NAME:     churn_db
-      API_URL:     http://backend:8000
 
 volumes:
   pgdata:
