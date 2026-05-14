@@ -2,6 +2,7 @@
 
 import os
 import pickle
+import tempfile
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -27,6 +28,9 @@ from sklearn.metrics import (
     f1_score,
     RocCurveDisplay
 )
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MODEL_FILE = os.path.join(BASE_DIR, 'model.pkl')
 
 DB_USER     = os.getenv('DB_USER', 'user')
 DB_PASSWORD = os.getenv('DB_PASSWORD', 'password')
@@ -184,6 +188,24 @@ Edit
     with open('reports/model_report.md','w') as f:
         f.write(md)
 
+def save_model_atomic(model, model_path):
+    dir_name = os.path.dirname(model_path)
+    if not dir_name:
+        dir_name = '.'
+    fd, temp_path = tempfile.mkstemp(dir=dir_name, prefix='.model_', suffix='.pkl.tmp')
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            pickle.dump(model, f)
+        os.replace(temp_path, model_path)
+        print(f"✅ Model saved to: {model_path}")
+    except Exception as e:
+        if os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except:
+                pass
+        raise e
+
 if __name__ == '__main__':
     df = load_and_engineer()
 
@@ -204,6 +226,5 @@ if __name__ == '__main__':
     print("📊 Generating reports...")
     evaluate_and_report(gbm_pipe, X_test, y_test, thr)
 
-    with open('model.pkl','wb') as f:
-        pickle.dump(gbm_pipe, f)
+    save_model_atomic(gbm_pipe, MODEL_FILE)
     print("✅ Done. Model and reports are saved.")
