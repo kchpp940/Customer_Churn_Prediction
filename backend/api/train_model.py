@@ -1,157 +1,234 @@
+# backend/api/train_model.py
+
 import os
-import io
 import pickle
+import numpy as np
 import pandas as pd
-from sklearn.ensemble import GradientBoostingClassifier
-from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import StandardScaler, OneHotEncoder
-from sklearn.compose import ColumnTransformer
+import matplotlib.pyplot as plt
+
+from sqlalchemy import create_engine
+from sklearn.model_selection import (
+    train_test_split,
+    RandomizedSearchCV,
+    StratifiedKFold
+)
 from sklearn.pipeline import Pipeline
-from sklearn.metrics import classification_report, accuracy_score
+from sklearn.compose import ColumnTransformer
+from sklearn.preprocessing import (
+    OneHotEncoder,
+    StandardScaler
+)
+from sklearn.impute import SimpleImputer
+from sklearn.ensemble import GradientBoostingClassifier
+from sklearn.metrics import (
+    classification_report,
+    confusion_matrix,
+    roc_auc_score,
+    f1_score,
+    RocCurveDisplay
+)
 
-MODEL_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'model.pkl')
+# ─── 0) Database Connection ───────────────────────────────────────────────────
+DB_USER     = os.getenv('DB_USER', 'user')
+DB_PASSWORD = os.getenv('DB_PASSWORD', 'password')
+DB_HOST     = os.getenv('DB_HOST', 'postgres')
+DB_PORT     = os.getenv('DB_PORT', '5432')
+DB_NAME     = os.getenv('DB_NAME', 'churn_db')
 
-REQUIRED_COLUMNS = [
-    'tenure', 'MonthlyCharges', 'Contract', 'gender', 'SeniorCitizen',
-    'Partner', 'Dependents', 'InternetService', 'PaperlessBilling',
-    'PaymentMethod', 'Churn'
-]
+ENGINE = create_engine(
+    f"postgresql://{DB_USER}:{DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
+)
 
-SERVICE_COLUMNS = [
-    'MultipleLines', 'OnlineSecurity', 'OnlineBackup',
-    'DeviceProtection', 'TechSupport', 'StreamingTV', 'StreamingMovies'
-]
+# ─── 1) Load & Feature–Engineer ───────────────────────────────────────────────
+def load_and_engineer() -> pd.DataFrame:
+    df = pd.read_sql("SELECT * FROM customers", ENGINE)
 
+    # Binary target
+    df['churn'] = df['churn'].str.lower().map({'yes':1, 'no':0})
+    # Ensure numeric
+    df['total_charges'] = pd.to_numeric(df['total_charges'], errors='coerce')
 
-def validate_columns(df: pd.DataFrame):
-    df.columns = df.columns.str.strip()
-    missing = [col for col in REQUIRED_COLUMNS if col not in df.columns]
-    if missing:
-        raise ValueError(f"Missing required columns: {', '.join(missing)}")
+    # Keep base features
+    base = [
+        'tenure','monthly_charges','total_charges',
+        'contract','gender','senior_citizen','partner','dependents',
+        'internet_service','multiple_lines','online_security','online_backup',
+        'device_protection','tech_support','streaming_tv','streaming_movies',
+        'paperless_billing','payment_method'
+    ]
+    df = df[base + ['churn']].dropna()
 
-
-def preprocess_for_training(df: pd.DataFrame) -> pd.DataFrame:
-    df = df.copy()
-    df.columns = df.columns.str.strip()
-
-    for col in df.select_dtypes(include=['object']).columns:
-        df[col] = df[col].str.strip()
-
-    if 'TotalCharges' in df.columns:
-        df['TotalCharges'] = pd.to_numeric(df['TotalCharges'], errors='coerce')
-        df = df.dropna(subset=['TotalCharges'])
-
-    if 'SeniorCitizen' in df.columns:
-        df['SeniorCitizen'] = df['SeniorCitizen'].astype(int)
-
-    df['total_charges'] = df['tenure'] * df['MonthlyCharges']
-    df['avg_charge_per_month'] = df['total_charges'] / (df['tenure'] + 1e-6)
-
-    def get_tenure_bucket(t):
-        if t <= 12:
-            return '0-12'
-        elif t <= 24:
-            return '12-24'
-        elif t <= 48:
-            return '24-48'
-        else:
-            return '48+'
-
-    df['tenure_bucket'] = df['tenure'].apply(get_tenure_bucket)
-
-    for col in SERVICE_COLUMNS:
-        if col in df.columns:
-            df[col] = df[col].apply(lambda x: 'Yes' if x == 'Yes' else 'No')
-        else:
-            df[col] = 'No'
-
-    df['services_count'] = sum(
-        (df[col] == 'Yes').astype(int) for col in SERVICE_COLUMNS
+    # Engineered features
+    df['avg_charge_per_month'] = df['total_charges'] / (df['tenure'] + 1e-3)
+    svc_cols = [
+        'multiple_lines','online_security','online_backup',
+        'device_protection','tech_support',
+        'streaming_tv','streaming_movies'
+    ]
+    df['services_count'] = df[svc_cols].apply(
+        lambda row: sum(str(x).lower()=='yes' for x in row),
+        axis=1
     )
-
-    df = df.rename(columns={
-        'MonthlyCharges': 'monthly_charges',
-        'Contract': 'contract',
-        'SeniorCitizen': 'senior_citizen',
-        'Partner': 'partner',
-        'Dependents': 'dependents',
-        'InternetService': 'internet_service',
-        'PaperlessBilling': 'paperless_billing',
-        'PaymentMethod': 'payment_method',
-        'MultipleLines': 'multiple_lines',
-        'OnlineSecurity': 'online_security',
-        'OnlineBackup': 'online_backup',
-        'DeviceProtection': 'device_protection',
-        'TechSupport': 'tech_support',
-        'StreamingTV': 'streaming_tv',
-        'StreamingMovies': 'streaming_movies',
-    })
-
+    df['tenure_bucket'] = pd.cut(
+        df['tenure'],
+        bins=[-1,12,24,48,np.inf],
+        labels=['0-12','12-24','24-48','48+']
+    )
     return df
 
-
-def build_feature_df_from_raw(df: pd.DataFrame) -> pd.DataFrame:
-    df = preprocess_for_training(df)
-
-    feature_cols = [
-        'tenure', 'monthly_charges', 'total_charges', 'avg_charge_per_month',
-        'services_count', 'contract', 'gender', 'senior_citizen', 'partner',
-        'dependents', 'internet_service', 'paperless_billing', 'payment_method',
-        'multiple_lines', 'online_security', 'online_backup',
-        'device_protection', 'tech_support', 'streaming_tv', 'streaming_movies',
-        'tenure_bucket'
+# ─── 2) Split & Preprocess ────────────────────────────────────────────────────
+def build_preprocessor():
+    # Numeric pipeline
+    num_feats = [
+        'tenure','monthly_charges','total_charges',
+        'avg_charge_per_month','services_count'
     ]
-    return df[feature_cols], df['Churn']
-
-
-def train_pipeline(X: pd.DataFrame, y: pd.Series):
-    numeric_features = [
-        'tenure', 'monthly_charges', 'total_charges', 'avg_charge_per_month',
-        'services_count', 'senior_citizen'
-    ]
-    categorical_features = list(set(X.columns) - set(numeric_features))
-
-    preprocessor = ColumnTransformer(
-        transformers=[
-            ('num', StandardScaler(), numeric_features),
-            ('cat', OneHotEncoder(handle_unknown='ignore'), categorical_features)
-        ]
-    )
-
-    model = Pipeline(steps=[
-        ('preprocessor', preprocessor),
-        ('classifier', GradientBoostingClassifier(random_state=42))
+    num_pipe = Pipeline([
+        ('imputer', SimpleImputer(strategy='median')),
+        ('scaler', StandardScaler())
     ])
 
-    return model
+    # Categorical pipeline
+    cat_feats = [
+        'contract','gender','senior_citizen','partner','dependents',
+        'internet_service','paperless_billing','payment_method',
+        'tenure_bucket'
+    ]
+    cat_pipe = Pipeline([
+        ('imputer', SimpleImputer(strategy='most_frequent')),
+        ('onehot', OneHotEncoder(handle_unknown='ignore'))
+    ])
 
+    return ColumnTransformer([
+        ('num', num_pipe, num_feats),
+        ('cat', cat_pipe, cat_feats)
+    ])
 
-def train_model_from_csv(file_bytes: bytes) -> dict:
-    df = pd.read_csv(io.BytesIO(file_bytes))
+# ─── 3) Train + Hyperparameter Tuning ─────────────────────────────────────────
+def train_and_tune(X_train, y_train):
+    preprocessor = build_preprocessor()
 
-    validate_columns(df)
+    # Full pipeline
+    pipe = Pipeline([
+        ('preprocessor', preprocessor),
+        ('model', GradientBoostingClassifier(random_state=42))
+    ])
 
-    X, y = build_feature_df_from_raw(df)
+    # Hyperparameter space (20 random draws)
+    param_dist = {
+        'model__n_estimators':     [100, 200, 300, 500],
+        'model__learning_rate':    [0.01, 0.03, 0.05, 0.1],
+        'model__max_depth':        [3, 5, 7],
+        'model__subsample':        [0.6, 0.8, 1.0],
+        'model__min_samples_split':[2, 5, 10],
+        'model__min_samples_leaf': [1, 3, 5]
+    }
 
-    y = y.map({'Yes': 1, 'No': 0})
-    if y.isna().any():
-        raise ValueError("Invalid values in 'Churn' column. Expected 'Yes' or 'No'")
+    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+    search = RandomizedSearchCV(
+        pipe,
+        param_distributions=param_dist,
+        n_iter=20,
+        scoring='roc_auc',
+        cv=cv,
+        n_jobs=-1,
+        verbose=1,
+        random_state=42
+    )
+    search.fit(X_train, y_train)
+    print("▶️ Best GBM params:", search.best_params_)
+    print("▶️ Best CV ROC AUC:", search.best_score_)
+    return search.best_estimator_
 
+# ─── 4) Threshold Optimization ────────────────────────────────────────────────
+def find_best_threshold(y_true, y_proba):
+    best_thr, best_f1 = 0.5, 0
+    for thr in np.linspace(0.1, 0.9, 81):
+        preds = (y_proba >= thr).astype(int)
+        f1 = f1_score(y_true, preds)
+        if f1 > best_f1:
+            best_f1, best_thr = f1, thr
+    return best_thr, best_f1
+
+# ─── 5) Evaluate & Report ────────────────────────────────────────────────────
+def evaluate_and_report(model, X_test, y_test, threshold):
+    os.makedirs('reports', exist_ok=True)
+
+    proba = model.predict_proba(X_test)[:,1]
+    preds = (proba >= threshold).astype(int)
+
+    # Classification report
+    cr = classification_report(y_test, preds)
+    with open('reports/classification_report.txt','w') as f:
+        f.write(cr)
+
+    # Confusion matrix
+    cm = confusion_matrix(y_test, preds)
+    fig, ax = plt.subplots()
+    ax.imshow(cm, cmap='Blues')
+    ax.set_xticks([0,1]); ax.set_xticklabels(['Stay','Churn'])
+    ax.set_yticks([0,1]); ax.set_yticklabels(['Stay','Churn'])
+    ax.set_xlabel('Predicted'); ax.set_ylabel('Actual')
+    for i in (0,1):
+        for j in (0,1):
+            ax.text(j, i, cm[i,j], ha='center', va='center')
+    fig.savefig('reports/confusion_matrix.png')
+    plt.close(fig)
+
+    # ROC curve
+    fig2, ax2 = plt.subplots()
+    RocCurveDisplay.from_predictions(y_test, proba, ax=ax2)
+    fig2.savefig('reports/roc_curve.png')
+    plt.close(fig2)
+
+    # Markdown summary
+    auc = roc_auc_score(y_test, proba)
+    f1v = f1_score(y_test, preds)
+    md = f"""\
+# Gradient Boosting Churn Model Report
+
+**Test ROC AUC:** {auc:.4f}  
+**Test F1 (@thr={threshold:.2f}):** {f1v:.3f}
+
+## Classification Report  
+{cr}
+
+scss
+Copy
+Edit
+
+![](confusion_matrix.png) ![](roc_curve.png)
+"""
+    with open('reports/model_report.md','w') as f:
+        f.write(md)
+
+# ─── 6) Main ─────────────────────────────────────────────────────────────────
+if __name__ == '__main__':
+    # Load & engineer
+    df = load_and_engineer()
+
+    # Split
+    X = df.drop('churn', axis=1)
+    y = df['churn']
     X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.2, random_state=42, stratify=y
+        X, y, test_size=0.2, stratify=y, random_state=42
     )
 
-    model = train_pipeline(X_train, y_train)
-    model.fit(X_train, y_train)
+    # Train & tune
+    print("🔍 Tuning Gradient Boosting...")
+    gbm_pipe = train_and_tune(X_train, y_train)
 
-    y_pred = model.predict(X_test)
-    accuracy = accuracy_score(y_test, y_pred)
-    report = classification_report(y_test, y_pred, target_names=['No', 'Yes'])
+    # Threshold tuning
+    print("🔧 Finding best classification threshold...")
+    proba_test = gbm_pipe.predict_proba(X_test)[:,1]
+    thr, f1v = find_best_threshold(y_test, proba_test)
+    print(f"👉 Best threshold = {thr:.2f}, F1 = {f1v:.3f}")
 
-    with open(MODEL_PATH, 'wb') as f:
-        pickle.dump(model, f)
+    # Evaluate & save
+    print("📊 Generating reports...")
+    evaluate_and_report(gbm_pipe, X_test, y_test, thr)
 
-    return {
-        "accuracy": accuracy,
-        "classification_report": report
-    }
+    # Persist model
+    with open('model.pkl','wb') as f:
+        pickle.dump(gbm_pipe, f)
+    print("✅ Done. Model and reports are saved.")

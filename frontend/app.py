@@ -11,7 +11,7 @@ from components.plots import (
     plot_totalcharges_boxplot, plot_scatter_matrix, plot_kmeans_clusters
 )
 from components.insights import insights_tab
-from components.prediction import prediction_form
+from components.prediction import prediction_form, batch_prediction_form
 from components.about import about_tab
 
 # Set page configuration
@@ -130,8 +130,14 @@ def main():
     # --- Prediction Tab ---
     with tabs[2]:
         st.header("🔮 Prediction")
-        st.markdown("Enter customer details below to predict churn using our trained model.")
-        prediction_form()
+        pred_subtabs = st.tabs(["🧑 Single Prediction", "📦 Batch Prediction"])
+        
+        with pred_subtabs[0]:
+            st.markdown("Enter customer details below to predict churn using our trained model.")
+            prediction_form()
+        
+        with pred_subtabs[1]:
+            batch_prediction_form()
 
     # --- About Tab ---
     with tabs[3]:
