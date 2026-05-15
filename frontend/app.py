@@ -12,6 +12,7 @@ from components.plots import (
 )
 from components.insights import insights_tab
 from components.prediction import prediction_form
+from components.retrain import retrain_model
 from components.about import about_tab
 
 # Set page configuration
@@ -129,9 +130,13 @@ def main():
 
     # --- Prediction Tab ---
     with tabs[2]:
-        st.header("🔮 Prediction")
-        st.markdown("Enter customer details below to predict churn using our trained model.")
-        prediction_form()
+        prediction_tab = st.tabs(["🔮 Predict", "🔄 Retrain"])
+        with prediction_tab[0]:
+            st.header("🔮 Customer Churn Prediction")
+            st.markdown("Enter customer details below to predict churn using our trained model.")
+            prediction_form()
+        with prediction_tab[1]:
+            retrain_model()
 
     # --- About Tab ---
     with tabs[3]:

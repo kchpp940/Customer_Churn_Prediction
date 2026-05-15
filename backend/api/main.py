@@ -1,20 +1,41 @@
 # backend/main.py
 
-from typing import List, Dict
-from fastapi import FastAPI, HTTPException
+import os
+import json
+import io
+from typing import List
+from fastapi import FastAPI, HTTPException, UploadFile, File
 from pydantic import BaseModel, conint, confloat, constr
 import pickle
 import pandas as pd
 
+from train_model import (
+    train_full_pipeline,
+    load_model_versions,
+    load_current_model_version,
+    load_and_engineer
+)
+
 app = FastAPI(title="Customer Churn Prediction API")
 
+MODEL_VERSIONS_FILE = 'model_versions.json'
+
 # --- Load the Trained Model ---
-try:
-    with open('model.pkl', 'rb') as f:
-        model = pickle.load(f)
-except Exception as e:
-    model = None
-    print("Error loading the model:", e)
+model = None
+
+def load_model():
+    global model
+    try:
+        if os.path.exists('model.pkl'):
+            with open('model.pkl', 'rb') as f:
+                model = pickle.load(f)
+        else:
+            model = None
+    except Exception as e:
+        model = None
+        print("Error loading the model:", e)
+
+load_model()
 
 # --- Define Input Schema ---
 class CustomerInput(BaseModel):
@@ -85,144 +106,6 @@ def make_feature_df(data: CustomerInput) -> pd.DataFrame:
     ]
     return pd.DataFrame([d], columns=cols)
 
-# --- Explanation Logic ---
-def generate_explanations(data: CustomerInput, churn_prob: float, feature_df: pd.DataFrame) -> List[Dict]:
-    d = data.dict()
-
-    svc_map = {
-        "Multiple Lines":     "multiple_lines",
-        "Online Security":    "online_security",
-        "Online Backup":      "online_backup",
-        "Device Protection":  "device_protection",
-        "Tech Support":       "tech_support",
-        "Streaming TV":       "streaming_tv",
-        "Streaming Movies":   "streaming_movies",
-    }
-    services_flags = {v: "No" for v in svc_map.values()}
-    for svc in d.get('services_list', []):
-        key = svc_map.get(svc)
-        if key:
-            services_flags[key] = "Yes"
-    services_count = sum(1 for v in services_flags.values() if v == "Yes")
-
-    risk_attributes = []
-    protect_attributes = []
-
-    if d['contract'] == 'Month-to-month':
-        risk_attributes.append('月付合同')
-    elif d['contract'] in ['One year', 'Two year']:
-        protect_attributes.append(f"{d['contract']} 合同")
-
-    if d['tenure'] <= 12:
-        risk_attributes.append(f"短 tenure ({d['tenure']} 个月)")
-    elif d['tenure'] >= 48:
-        protect_attributes.append(f"长 tenure ({d['tenure']} 个月)")
-
-    if d['monthly_charges'] >= 60:
-        risk_attributes.append(f"高月费 (${d['monthly_charges']:.0f})")
-    elif d['monthly_charges'] <= 30:
-        protect_attributes.append(f"低月费 (${d['monthly_charges']:.0f})")
-
-    if d['payment_method'] == 'Electronic check':
-        risk_attributes.append('电子支票支付')
-    elif 'automatic' in d['payment_method'].lower():
-        protect_attributes.append('自动支付')
-
-    if d['internet_service'] == 'Fiber optic':
-        risk_attributes.append('光纤网络')
-    elif d['internet_service'] == 'DSL':
-        protect_attributes.append('DSL 网络')
-
-    if services_count == 0:
-        risk_attributes.append('无附加服务')
-    elif services_count <= 2:
-        risk_attributes.append(f"仅 {services_count} 项附加服务")
-    elif services_count >= 4:
-        protect_attributes.append(f"{services_count} 项附加服务")
-
-    if services_flags['tech_support'] == 'No' and d['internet_service'] != 'No':
-        risk_attributes.append('无技术支持')
-    elif services_flags['tech_support'] == 'Yes':
-        protect_attributes.append('有技术支持')
-
-    if services_flags['online_security'] == 'No' and d['internet_service'] != 'No':
-        risk_attributes.append('无在线安全')
-    elif services_flags['online_security'] == 'Yes':
-        protect_attributes.append('有在线安全')
-
-    if d['paperless_billing'] == 'Yes' and d['payment_method'] == 'Electronic check':
-        risk_attributes.append('无纸化账单+电子支票')
-
-    if d['senior_citizen'] == 1:
-        risk_attributes.append('老年用户')
-
-    explanations = []
-
-    if churn_prob >= 0.5:
-        if len(risk_attributes) >= 3:
-            explanations.append({
-                'factor': '高风险组合特征',
-                'value': ', '.join(risk_attributes[:3]),
-                'impact': 'increase_risk',
-                'explanation': f"{'、'.join(risk_attributes[:3])} 同时出现，这是典型的高 churn 风险客户画像"
-            })
-        elif risk_attributes:
-            explanations.append({
-                'factor': '主要风险因素',
-                'value': ', '.join(risk_attributes),
-                'impact': 'increase_risk',
-                'explanation': f"{'、'.join(risk_attributes)} 是推高本次 churn 概率的主要原因"
-            })
-
-        if len(risk_attributes) > 3:
-            explanations.append({
-                'factor': '其他风险因素',
-                'value': ', '.join(risk_attributes[3:5]),
-                'impact': 'increase_risk',
-                'explanation': f"此外{'、'.join(risk_attributes[3:5])} 也对 churn 预测有正向贡献"
-            })
-
-        if protect_attributes:
-            explanations.append({
-                'factor': '保护性因素',
-                'value': ', '.join(protect_attributes[:2]),
-                'impact': 'decrease_risk',
-                'explanation': f"{'、'.join(protect_attributes[:2])} 起到了一定的风险抵消作用"
-            })
-    else:
-        if len(protect_attributes) >= 3:
-            explanations.append({
-                'factor': '稳定组合特征',
-                'value': ', '.join(protect_attributes[:3]),
-                'impact': 'decrease_risk',
-                'explanation': f"{'、'.join(protect_attributes[:3])} 同时出现，这是典型的低 churn 风险客户画像"
-            })
-        elif protect_attributes:
-            explanations.append({
-                'factor': '主要稳定因素',
-                'value': ', '.join(protect_attributes),
-                'impact': 'decrease_risk',
-                'explanation': f"{'、'.join(protect_attributes)} 是拉低本次 churn 概率的主要原因"
-            })
-
-        if len(protect_attributes) > 3:
-            explanations.append({
-                'factor': '其他稳定因素',
-                'value': ', '.join(protect_attributes[3:5]),
-                'impact': 'decrease_risk',
-                'explanation': f"此外{'、'.join(protect_attributes[3:5])} 也对降低 churn 风险有帮助"
-            })
-
-        if risk_attributes:
-            explanations.append({
-                'factor': '潜在风险点',
-                'value': ', '.join(risk_attributes[:2]),
-                'impact': 'increase_risk',
-                'explanation': f"需要关注{'、'.join(risk_attributes[:2])} 这些可能引发 churn 的潜在因素"
-            })
-
-    return explanations[:3]
-
 # --- Prediction Endpoint ---
 @app.post("/predict")
 async def predict_churn(data: CustomerInput):
@@ -232,10 +115,9 @@ async def predict_churn(data: CustomerInput):
     try:
         df = make_feature_df(data)
         proba = model.predict_proba(df)[0, 1]
-        threshold = 0.5
+        threshold = 0.5  # or your tuned threshold
         prediction = "Yes" if proba >= threshold else "No"
-        explanations = generate_explanations(data, proba, df)
-        return {"prediction": prediction, "probability": float(proba), "explanations": explanations}
+        return {"prediction": prediction, "probability": proba}
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Prediction error: {e}")
@@ -244,3 +126,72 @@ async def predict_churn(data: CustomerInput):
 @app.get("/health")
 async def health():
     return {"status": "ok"}
+
+
+# --- Model Versions Endpoints ---
+@app.get("/current-model-version")
+async def get_current_model_version():
+    try:
+        current = load_current_model_version()
+        return {"current": current}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error loading current model version: {e}")
+
+
+@app.get("/model-versions")
+async def get_model_versions(limit: int = 10):
+    try:
+        versions = load_model_versions()
+        return {"versions": versions[:limit]}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error loading model versions: {e}")
+
+
+@app.post("/retrain")
+async def retrain_model(file: UploadFile = File(None)):
+    try:
+        custom_df = None
+        if file is not None:
+            contents = await file.read()
+            df = pd.read_csv(io.BytesIO(contents))
+            
+            df['churn'] = df['churn'].str.lower().map({'yes': 1, 'no': 0})
+            df['total_charges'] = pd.to_numeric(df['total_charges'], errors='coerce')
+            
+            base = [
+                'tenure', 'monthly_charges', 'total_charges',
+                'contract', 'gender', 'senior_citizen', 'partner', 'dependents',
+                'internet_service', 'multiple_lines', 'online_security', 'online_backup',
+                'device_protection', 'tech_support', 'streaming_tv', 'streaming_movies',
+                'paperless_billing', 'payment_method'
+            ]
+            df = df[base + ['churn']].dropna()
+            
+            df['avg_charge_per_month'] = df['total_charges'] / (df['tenure'] + 1e-3)
+            svc_cols = [
+                'multiple_lines', 'online_security', 'online_backup',
+                'device_protection', 'tech_support',
+                'streaming_tv', 'streaming_movies'
+            ]
+            df['services_count'] = df[svc_cols].apply(
+                lambda row: sum(str(x).lower() == 'yes' for x in row),
+                axis=1
+            )
+            df['tenure_bucket'] = pd.cut(
+                df['tenure'],
+                bins=[-1, 12, 24, 48, float('inf')],
+                labels=['0-12', '12-24', '24-48', '48+']
+            )
+            custom_df = df
+
+        version_info = train_full_pipeline(custom_df)
+        
+        load_model()
+        
+        return {
+            "message": "Model retrained successfully",
+            "version_id": version_info["version_id"],
+            "version_info": version_info
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Retraining error: {e}")
