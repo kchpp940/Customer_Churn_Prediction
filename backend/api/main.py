@@ -1,41 +1,20 @@
 # backend/main.py
 
-import os
-import json
-import io
 from typing import List
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, conint, confloat, constr
 import pickle
 import pandas as pd
 
-from train_model import (
-    train_full_pipeline,
-    load_model_versions,
-    load_current_model_version,
-    load_and_engineer
-)
-
 app = FastAPI(title="Customer Churn Prediction API")
 
-MODEL_VERSIONS_FILE = 'model_versions.json'
-
 # --- Load the Trained Model ---
-model = None
-
-def load_model():
-    global model
-    try:
-        if os.path.exists('model.pkl'):
-            with open('model.pkl', 'rb') as f:
-                model = pickle.load(f)
-        else:
-            model = None
-    except Exception as e:
-        model = None
-        print("Error loading the model:", e)
-
-load_model()
+try:
+    with open('model.pkl', 'rb') as f:
+        model = pickle.load(f)
+except Exception as e:
+    model = None
+    print("Error loading the model:", e)
 
 # --- Define Input Schema ---
 class CustomerInput(BaseModel):
@@ -126,72 +105,3 @@ async def predict_churn(data: CustomerInput):
 @app.get("/health")
 async def health():
     return {"status": "ok"}
-
-
-# --- Model Versions Endpoints ---
-@app.get("/current-model-version")
-async def get_current_model_version():
-    try:
-        current = load_current_model_version()
-        return {"current": current}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error loading current model version: {e}")
-
-
-@app.get("/model-versions")
-async def get_model_versions(limit: int = 10):
-    try:
-        versions = load_model_versions()
-        return {"versions": versions[:limit]}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error loading model versions: {e}")
-
-
-@app.post("/retrain")
-async def retrain_model(file: UploadFile = File(None)):
-    try:
-        custom_df = None
-        if file is not None:
-            contents = await file.read()
-            df = pd.read_csv(io.BytesIO(contents))
-            
-            df['churn'] = df['churn'].str.lower().map({'yes': 1, 'no': 0})
-            df['total_charges'] = pd.to_numeric(df['total_charges'], errors='coerce')
-            
-            base = [
-                'tenure', 'monthly_charges', 'total_charges',
-                'contract', 'gender', 'senior_citizen', 'partner', 'dependents',
-                'internet_service', 'multiple_lines', 'online_security', 'online_backup',
-                'device_protection', 'tech_support', 'streaming_tv', 'streaming_movies',
-                'paperless_billing', 'payment_method'
-            ]
-            df = df[base + ['churn']].dropna()
-            
-            df['avg_charge_per_month'] = df['total_charges'] / (df['tenure'] + 1e-3)
-            svc_cols = [
-                'multiple_lines', 'online_security', 'online_backup',
-                'device_protection', 'tech_support',
-                'streaming_tv', 'streaming_movies'
-            ]
-            df['services_count'] = df[svc_cols].apply(
-                lambda row: sum(str(x).lower() == 'yes' for x in row),
-                axis=1
-            )
-            df['tenure_bucket'] = pd.cut(
-                df['tenure'],
-                bins=[-1, 12, 24, 48, float('inf')],
-                labels=['0-12', '12-24', '24-48', '48+']
-            )
-            custom_df = df
-
-        version_info = train_full_pipeline(custom_df)
-        
-        load_model()
-        
-        return {
-            "message": "Model retrained successfully",
-            "version_id": version_info["version_id"],
-            "version_info": version_info
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Retraining error: {e}")

@@ -1,13 +1,10 @@
 # backend/api/train_model.py
 
 import os
-import json
 import pickle
-import shutil
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
-from datetime import datetime
 
 from sqlalchemy import create_engine
 from sklearn.model_selection import (
@@ -28,55 +25,8 @@ from sklearn.metrics import (
     confusion_matrix,
     roc_auc_score,
     f1_score,
-    accuracy_score,
     RocCurveDisplay
 )
-
-MODEL_VERSIONS_FILE = 'model_versions.json'
-CURRENT_MODEL_FILE = 'current_model_version.json'
-MODELS_DIR = 'model_versions'
-
-
-def load_model_versions():
-    if os.path.exists(MODEL_VERSIONS_FILE):
-        with open(MODEL_VERSIONS_FILE, 'r') as f:
-            return json.load(f)
-    return []
-
-
-def save_model_versions(versions):
-    with open(MODEL_VERSIONS_FILE, 'w') as f:
-        json.dump(versions, f, indent=2)
-
-
-def add_model_version(version_info):
-    versions = load_model_versions()
-    versions.insert(0, version_info)
-    versions = versions[:10]
-    save_model_versions(versions)
-
-
-def save_current_model_version(version_info):
-    current = {
-        'version_id': version_info['version_id'],
-        'training_time': version_info['training_time'],
-        'model_path': version_info['model_path']
-    }
-    with open(CURRENT_MODEL_FILE, 'w') as f:
-        json.dump(current, f, indent=2)
-
-
-def load_current_model_version():
-    if os.path.exists(CURRENT_MODEL_FILE):
-        with open(CURRENT_MODEL_FILE, 'r') as f:
-            return json.load(f)
-    return None
-
-
-def create_version_dir(version_id):
-    version_dir = os.path.join(MODELS_DIR, version_id)
-    os.makedirs(version_dir, exist_ok=True)
-    return version_dir
 
 # ─── 0) Database Connection ───────────────────────────────────────────────────
 DB_USER     = os.getenv('DB_USER', 'user')
@@ -200,18 +150,62 @@ def find_best_threshold(y_true, y_proba):
             best_f1, best_thr = f1, thr
     return best_thr, best_f1
 
+# ─── 5) Evaluate & Report ────────────────────────────────────────────────────
+def evaluate_and_report(model, X_test, y_test, threshold):
+    os.makedirs('reports', exist_ok=True)
+
+    proba = model.predict_proba(X_test)[:,1]
+    preds = (proba >= threshold).astype(int)
+
+    # Classification report
+    cr = classification_report(y_test, preds)
+    with open('reports/classification_report.txt','w') as f:
+        f.write(cr)
+
+    # Confusion matrix
+    cm = confusion_matrix(y_test, preds)
+    fig, ax = plt.subplots()
+    ax.imshow(cm, cmap='Blues')
+    ax.set_xticks([0,1]); ax.set_xticklabels(['Stay','Churn'])
+    ax.set_yticks([0,1]); ax.set_yticklabels(['Stay','Churn'])
+    ax.set_xlabel('Predicted'); ax.set_ylabel('Actual')
+    for i in (0,1):
+        for j in (0,1):
+            ax.text(j, i, cm[i,j], ha='center', va='center')
+    fig.savefig('reports/confusion_matrix.png')
+    plt.close(fig)
+
+    # ROC curve
+    fig2, ax2 = plt.subplots()
+    RocCurveDisplay.from_predictions(y_test, proba, ax=ax2)
+    fig2.savefig('reports/roc_curve.png')
+    plt.close(fig2)
+
+    # Markdown summary
+    auc = roc_auc_score(y_test, proba)
+    f1v = f1_score(y_test, preds)
+    md = f"""\
+# Gradient Boosting Churn Model Report
+
+**Test ROC AUC:** {auc:.4f}  
+**Test F1 (@thr={threshold:.2f}):** {f1v:.3f}
+
+## Classification Report  
+{cr}
+
+scss
+Copy
+Edit
+
+![](confusion_matrix.png) ![](roc_curve.png)
+"""
+    with open('reports/model_report.md','w') as f:
+        f.write(md)
+
 # ─── 6) Main ─────────────────────────────────────────────────────────────────
-def train_full_pipeline(custom_df=None):
-    timestamp = datetime.now()
-    version_id = timestamp.strftime('%Y%m%d_%H%M%S')
-
+if __name__ == '__main__':
     # Load & engineer
-    if custom_df is not None:
-        df = custom_df
-    else:
-        df = load_and_engineer()
-
-    data_rows = len(df)
+    df = load_and_engineer()
 
     # Split
     X = df.drop('churn', axis=1)
@@ -230,122 +224,11 @@ def train_full_pipeline(custom_df=None):
     thr, f1v = find_best_threshold(y_test, proba_test)
     print(f"👉 Best threshold = {thr:.2f}, F1 = {f1v:.3f}")
 
-    # Create version directory
-    version_dir = create_version_dir(version_id)
-
-    # Evaluate & save reports to version dir
+    # Evaluate & save
     print("📊 Generating reports...")
-    evaluate_and_report(gbm_pipe, X_test, y_test, thr, version_dir)
+    evaluate_and_report(gbm_pipe, X_test, y_test, thr)
 
-    # Calculate metrics for version record
-    proba = gbm_pipe.predict_proba(X_test)[:,1]
-    preds = (proba >= thr).astype(int)
-    accuracy = accuracy_score(y_test, preds)
-    auc = roc_auc_score(y_test, proba)
-    cr_dict = classification_report(y_test, preds, output_dict=True)
-
-    # Persist model to version dir
-    model_path = os.path.join(version_dir, 'model.pkl')
-    with open(model_path, 'wb') as f:
+    # Persist model
+    with open('model.pkl','wb') as f:
         pickle.dump(gbm_pipe, f)
-
-    # Also copy to default model.pkl
-    shutil.copy2(model_path, 'model.pkl')
-
-    # Copy reports to default reports folder
-    default_reports_dir = 'reports'
-    os.makedirs(default_reports_dir, exist_ok=True)
-    for report_file in ['classification_report.txt', 'confusion_matrix.png', 'roc_curve.png', 'model_report.md']:
-        src = os.path.join(version_dir, report_file)
-        dst = os.path.join(default_reports_dir, report_file)
-        if os.path.exists(src):
-            shutil.copy2(src, dst)
-
-    # Create version info
-    version_info = {
-        'version_id': version_id,
-        'training_time': timestamp.isoformat(),
-        'data_rows': data_rows,
-        'accuracy': float(accuracy),
-        'roc_auc': float(auc),
-        'f1_score': float(f1v),
-        'threshold': float(thr),
-        'classification_summary': {
-            'precision': {
-                '0': cr_dict['0']['precision'],
-                '1': cr_dict['1']['precision']
-            },
-            'recall': {
-                '0': cr_dict['0']['recall'],
-                '1': cr_dict['1']['recall']
-            },
-            'f1_score': {
-                '0': cr_dict['0']['f1-score'],
-                '1': cr_dict['1']['f1-score']
-            },
-            'support': {
-                '0': cr_dict['0']['support'],
-                '1': cr_dict['1']['support']
-            }
-        },
-        'model_path': model_path,
-        'reports_dir': version_dir
-    }
-
-    add_model_version(version_info)
-    save_current_model_version(version_info)
-
-    print(f"✅ Done. Model version {version_id} saved.")
-    return version_info
-
-
-def evaluate_and_report(model, X_test, y_test, threshold, output_dir='reports'):
-    os.makedirs(output_dir, exist_ok=True)
-
-    proba = model.predict_proba(X_test)[:,1]
-    preds = (proba >= threshold).astype(int)
-
-    # Classification report
-    cr = classification_report(y_test, preds)
-    with open(os.path.join(output_dir, 'classification_report.txt'),'w') as f:
-        f.write(cr)
-
-    # Confusion matrix
-    cm = confusion_matrix(y_test, preds)
-    fig, ax = plt.subplots()
-    ax.imshow(cm, cmap='Blues')
-    ax.set_xticks([0,1]); ax.set_xticklabels(['Stay','Churn'])
-    ax.set_yticks([0,1]); ax.set_yticklabels(['Stay','Churn'])
-    ax.set_xlabel('Predicted'); ax.set_ylabel('Actual')
-    for i in (0,1):
-        for j in (0,1):
-            ax.text(j, i, cm[i,j], ha='center', va='center')
-    fig.savefig(os.path.join(output_dir, 'confusion_matrix.png'))
-    plt.close(fig)
-
-    # ROC curve
-    fig2, ax2 = plt.subplots()
-    RocCurveDisplay.from_predictions(y_test, proba, ax=ax2)
-    fig2.savefig(os.path.join(output_dir, 'roc_curve.png'))
-    plt.close(fig2)
-
-    # Markdown summary
-    auc = roc_auc_score(y_test, proba)
-    f1v = f1_score(y_test, preds)
-    md = f"""\
-# Gradient Boosting Churn Model Report
-
-**Test ROC AUC:** {auc:.4f}  
-**Test F1 (@thr={threshold:.2f}):** {f1v:.3f}
-
-## Classification Report  
-{cr}
-
-![](confusion_matrix.png) ![](roc_curve.png)
-"""
-    with open(os.path.join(output_dir, 'model_report.md'),'w') as f:
-        f.write(md)
-
-
-if __name__ == '__main__':
-    train_full_pipeline()
+    print("✅ Done. Model and reports are saved.")
