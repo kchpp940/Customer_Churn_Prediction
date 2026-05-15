@@ -2,14 +2,15 @@
 
 import pandas as pd
 from sqlalchemy import create_engine
+import os
 
 # --- Configuration ---
-db_user = 'user'
-db_password = 'password'
-db_host = 'localhost'
-db_port = '5432'
-db_name = 'churn_db'
-csv_file_path = 'data/Telco-Customer-Churn.csv'  # ensure the CSV is placed in the data folder
+db_user = os.getenv('DB_USER', 'user')
+db_password = os.getenv('DB_PASSWORD', 'password')
+db_host = os.getenv('DB_HOST', 'localhost')
+db_port = os.getenv('DB_PORT', '5432')
+db_name = os.getenv('DB_NAME', 'churn_db')
+csv_file_path = os.getenv('DATA_CSV_PATH', 'data/Telco-Customer-Churn.csv')
 
 # --- Create database engine ---
 engine = create_engine(f'postgresql://{db_user}:{db_password}@{db_host}:{db_port}/{db_name}')

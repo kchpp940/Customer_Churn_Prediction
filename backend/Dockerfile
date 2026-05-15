@@ -17,4 +17,3 @@ WORKDIR /usr/src/app
 
 # explicitly run command
 CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
-

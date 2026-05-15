@@ -13,6 +13,8 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    env_file:
+      - .env
 
   backend:
     build: ./backend
@@ -29,6 +31,8 @@ services:
       DB_HOST:     postgres   
       DB_PORT:     "5432"
       DB_NAME:     churn_db
+    env_file:
+      - .env
 
   frontend:
     build: ./frontend
@@ -45,6 +49,8 @@ services:
       DB_PASSWORD: password
       DB_PORT:     "5432"
       DB_NAME:     churn_db
+    env_file:
+      - .env
 
 volumes:
   pgdata:
