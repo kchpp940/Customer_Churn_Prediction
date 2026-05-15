@@ -1,8 +1,17 @@
 import plotly.express as px
 import pandas as pd
 from sklearn.cluster import KMeans
+from metrics_calculator import prepare_service_usage_data, prepare_cluster_data
+
+
+def _has_col(df, col):
+    return col in df.columns and not df[col].dropna().empty
+
 
 def plot_monthly_charges_histogram(df):
+    if not _has_col(df, 'monthly_charges') or not _has_col(df, 'churn'):
+        return None
+
     fig = px.histogram(
         df,
         x='monthly_charges',
@@ -12,7 +21,7 @@ def plot_monthly_charges_histogram(df):
         marginal="box",
         template="plotly_white",
         color_discrete_sequence=px.colors.qualitative.Plotly,
-        hover_data={'tenure': True, 'total_charges': True}
+        hover_data={'tenure': True, 'total_charges': True} if _has_col(df, 'total_charges') else {'tenure': True}
     )
     fig.update_layout(
         xaxis_title="Monthly Charges ($)",
@@ -20,23 +29,30 @@ def plot_monthly_charges_histogram(df):
         title_font=dict(size=18, family="Segoe UI", color="#111111"),
         legend_title="Churn Status"
     )
-    fig.update_traces(
-        hovertemplate="<b>Monthly Charges:</b> %{x:$,.2f}<br><b>Count:</b> %{y}<br><b>Tenure:</b> %{customdata[0]} months<br><b>Total Charges:</b> $%{customdata[1]:,.2f}<extra></extra>"
-    )
     return fig
 
+
 def plot_tenure_vs_charges(df):
+    if not _has_col(df, 'tenure') or not _has_col(df, 'monthly_charges'):
+        return None
+
+    hover_data = {}
+    if _has_col(df, 'gender'):
+        hover_data['gender'] = True
+    if _has_col(df, 'contract'):
+        hover_data['contract'] = True
+
     fig = px.scatter(
         df,
         x='tenure',
         y='monthly_charges',
-        color='churn',
+        color='churn' if _has_col(df, 'churn') else None,
         trendline="ols",
         title="Relationship Between Tenure and Monthly Charges",
         template="plotly_white",
         opacity=0.7,
         color_discrete_sequence=px.colors.qualitative.Plotly,
-        hover_data={'gender': True, 'contract': True}
+        hover_data=hover_data if hover_data else None
     )
     fig.update_layout(
         xaxis_title="Tenure (Months)",
@@ -45,13 +61,13 @@ def plot_tenure_vs_charges(df):
         legend_title="Churn Status",
         hovermode="closest"
     )
-    fig.update_traces(
-        marker=dict(size=10, symbol="circle"),
-        hovertemplate="<b>Tenure:</b> %{x} months<br><b>Monthly Charges:</b> $%{y:.2f}<br><b>Gender:</b> %{customdata[0]}<br><b>Contract:</b> %{customdata[1]}<extra></extra>"
-    )
     return fig
 
+
 def plot_churn_distribution(df):
+    if not _has_col(df, 'churn'):
+        return None
+
     churn_counts = df['churn'].value_counts().reset_index()
     churn_counts.columns = ['churn', 'count']
     fig = px.pie(
@@ -65,7 +81,11 @@ def plot_churn_distribution(df):
     fig.update_traces(textinfo='percent+label')
     return fig
 
+
 def plot_tenure_boxplot(df):
+    if not _has_col(df, 'tenure') or not _has_col(df, 'churn'):
+        return None
+
     fig = px.box(
         df,
         x='churn',
@@ -80,7 +100,11 @@ def plot_tenure_boxplot(df):
     )
     return fig
 
+
 def plot_payment_method_breakdown(df):
+    if not _has_col(df, 'payment_method') or not _has_col(df, 'churn'):
+        return None
+
     pm_data = df.groupby(['payment_method', 'churn']).size().reset_index(name='count')
     fig = px.bar(
         pm_data,
@@ -94,7 +118,11 @@ def plot_payment_method_breakdown(df):
     fig.update_layout(xaxis_title="Payment Method", yaxis_title="Count")
     return fig
 
+
 def plot_contract_churn(df):
+    if not _has_col(df, 'contract') or not _has_col(df, 'churn'):
+        return None
+
     contract_data = df.groupby(['contract', 'churn']).size().reset_index(name='count')
     fig = px.bar(
         contract_data,
@@ -108,16 +136,29 @@ def plot_contract_churn(df):
     fig.update_layout(xaxis_title="Contract Type", yaxis_title="Count")
     return fig
 
+
 def plot_sunburst_chart(df):
+    path_cols = []
+    for col in ['contract', 'payment_method', 'churn']:
+        if _has_col(df, col):
+            path_cols.append(col)
+
+    if len(path_cols) < 2:
+        return None
+
     fig = px.sunburst(
         df,
-        path=['contract', 'payment_method', 'churn'],
+        path=path_cols,
         title="Customer Segmentation by Contract, Payment Method, and Churn",
         template="plotly_white"
     )
     return fig
 
+
 def plot_internet_service_donut(df):
+    if not _has_col(df, 'internet_service') or not _has_col(df, 'churn'):
+        return None
+
     internet_data = df.groupby(['internet_service', 'churn']).size().reset_index(name='count')
     fig = px.pie(
         internet_data,
@@ -128,6 +169,7 @@ def plot_internet_service_donut(df):
         template="plotly_white"
     )
     return fig
+
 
 def expander_explanation(plot_name):
     explanations = {
@@ -142,6 +184,7 @@ def expander_explanation(plot_name):
     }
     return explanations.get(plot_name, "No explanation available.")
 
+
 def plot_null_values_heatmap(df):
     if df.isnull().sum().sum() == 0:
         return None
@@ -149,47 +192,51 @@ def plot_null_values_heatmap(df):
     fig = px.imshow(missing, color_continuous_scale='Blues', title="Missing Values Heatmap", template="plotly_white")
     return fig
 
+
 def plot_senior_vs_churn(df):
-    df['SeniorCitizenCat'] = df['senior_citizen'].apply(lambda x: 'Yes' if x == 1 else 'No')
-    senior_counts = df.groupby(['SeniorCitizenCat', 'churn']).size().reset_index(name='count')
+    if not _has_col(df, 'senior_citizen') or not _has_col(df, 'churn'):
+        return None
+
+    df_copy = df.copy()
+    df_copy['SeniorCitizenCat'] = df_copy['senior_citizen'].apply(lambda x: 'Yes' if x == 1 else 'No')
+    senior_counts = df_copy.groupby(['SeniorCitizenCat', 'churn']).size().reset_index(name='count')
     fig = px.bar(senior_counts, x='SeniorCitizenCat', y='count', color='churn',
                  title="Senior Citizen vs. Churn", barmode='group', template="plotly_white")
     fig.update_layout(xaxis_title="Senior Citizen", yaxis_title="Count")
     return fig
 
+
 def plot_partner_dependents_vs_churn(df):
-    df['PartnerDependents'] = df['partner'] + " & " + df['dependents']
-    pd_counts = df.groupby(['PartnerDependents', 'churn']).size().reset_index(name='count')
+    if not _has_col(df, 'partner') or not _has_col(df, 'dependents') or not _has_col(df, 'churn'):
+        return None
+
+    df_copy = df.copy()
+    df_copy['PartnerDependents'] = df_copy['partner'] + " & " + df_copy['dependents']
+    pd_counts = df_copy.groupby(['PartnerDependents', 'churn']).size().reset_index(name='count')
     fig = px.bar(pd_counts, x='PartnerDependents', y='count', color='churn',
                  title="Partner & Dependents vs. Churn", barmode='group', template="plotly_white")
     fig.update_layout(xaxis_title="Partner & Dependents", yaxis_title="Count")
     return fig
 
+
 def plot_gender_vs_churn(df):
+    if not _has_col(df, 'gender') or not _has_col(df, 'churn'):
+        return None
+
     gender_counts = df.groupby(['gender', 'churn']).size().reset_index(name='count')
     fig = px.bar(gender_counts, x='gender', y='count', color='churn',
                  title="Gender vs. Churn", barmode='group', template="plotly_white")
     fig.update_layout(xaxis_title="Gender", yaxis_title="Count")
     return fig
 
+
 def plot_service_usage_vs_churn(df):
-    # Updated service columns to match the renamed lowercase columns.
-    service_cols = [
-        "multiple_lines", "online_security", "online_backup",
-        "device_protection", "tech_support", "streaming_tv", "streaming_movies"
-    ]
-    # Ensure only columns present in the DataFrame are used.
-    available_cols = [col for col in service_cols if col in df.columns]
-    if not available_cols:
+    usage_data = prepare_service_usage_data(df)
+    if usage_data is None:
         return None
 
-    melted = df.melt(id_vars=['customer_id', 'churn'], value_vars=available_cols, 
-                     var_name="Service", value_name="Usage")
-    # Convert values to binary: assume 'Yes' means 1 and anything else is 0.
-    melted['Usage'] = melted['Usage'].apply(lambda x: 1 if str(x).strip().lower() == 'yes' else 0)
-    usage = melted.groupby(['Service', 'churn'])['Usage'].sum().reset_index()
     fig = px.bar(
-        usage,
+        usage_data,
         x='Service',
         y='Usage',
         color='churn',
@@ -202,43 +249,46 @@ def plot_service_usage_vs_churn(df):
 
 
 def plot_paperlessbilling_vs_churn(df):
-    if 'paperless_billing' in df.columns:
-        pb_counts = df.groupby(['paperless_billing', 'churn']).size().reset_index(name='count')
-        fig = px.bar(pb_counts, x='paperless_billing', y='count', color='churn',
-                     title="Paperless Billing vs. Churn", barmode='group', template="plotly_white")
-        fig.update_layout(xaxis_title="Paperless Billing", yaxis_title="Count")
-        return fig
-    else:
+    if not _has_col(df, 'paperless_billing') or not _has_col(df, 'churn'):
         return None
+
+    pb_counts = df.groupby(['paperless_billing', 'churn']).size().reset_index(name='count')
+    fig = px.bar(pb_counts, x='paperless_billing', y='count', color='churn',
+                 title="Paperless Billing vs. Churn", barmode='group', template="plotly_white")
+    fig.update_layout(xaxis_title="Paperless Billing", yaxis_title="Count")
+    return fig
+
 
 def plot_totalcharges_boxplot(df):
-    if 'total_charges' in df.columns:
-        fig = px.box(df, x='churn', y='total_charges', title="Total Charges by Churn", template="plotly_white")
-        fig.update_layout(xaxis_title="Churn", yaxis_title="Total Charges ($)")
-        return fig
-    else:
+    if not _has_col(df, 'total_charges') or not _has_col(df, 'churn'):
         return None
 
+    fig = px.box(df, x='churn', y='total_charges', title="Total Charges by Churn", template="plotly_white")
+    fig.update_layout(xaxis_title="Churn", yaxis_title="Total Charges ($)")
+    return fig
+
+
 def plot_scatter_matrix(df):
-    # Choose numeric columns to include. Adjust if needed.
-    numeric_columns = ['tenure', 'monthly_charges']
-    if 'total_charges' in df.columns:
+    numeric_columns = []
+    for col in ['tenure', 'monthly_charges']:
+        if _has_col(df, col):
+            numeric_columns.append(col)
+    if _has_col(df, 'total_charges'):
         numeric_columns.append('total_charges')
-    
+
+    if len(numeric_columns) < 2:
+        return None
+
     fig = px.scatter_matrix(
         df,
         dimensions=numeric_columns,
-        color='churn',
+        color='churn' if _has_col(df, 'churn') else None,
         template="plotly_white",
         title="Scatter Matrix for Numerical Features",
         height=800,
-        width=800,
-        hover_data=df.columns
+        width=800
     )
-    # Hide diagonal to avoid overlapping markers and reduce clutter.
     fig.update_traces(diagonal_visible=False, marker=dict(size=3, opacity=0.7))
-    
-    # Adjust layout for improved spacing.
     fig.update_layout(
         title_font=dict(size=18, family="Segoe UI", color="#111111"),
         margin=dict(l=50, r=50, b=50, t=50),
@@ -246,23 +296,25 @@ def plot_scatter_matrix(df):
     )
     return fig
 
+
 def plot_kmeans_clusters(df):
-    numeric_columns = ['tenure', 'monthly_charges']
-    if 'total_charges' in df.columns:
-        numeric_columns.append('total_charges')
-    data_numeric = df[numeric_columns].dropna()
-    if data_numeric.empty:
+    cluster_data = prepare_cluster_data(df)
+    if cluster_data is None or cluster_data.empty:
         return None
+
     kmeans = KMeans(n_clusters=3, random_state=42)
-    clusters = kmeans.fit_predict(data_numeric)
-    data_numeric['Cluster'] = clusters.astype(str)
-    data_numeric['churn'] = df.loc[data_numeric.index, 'churn']
+    clusters = kmeans.fit_predict(cluster_data)
+    cluster_data['Cluster'] = clusters.astype(str)
+
+    if _has_col(df, 'churn'):
+        cluster_data['churn'] = df.loc[cluster_data.index, 'churn']
+
     fig = px.scatter(
-        data_numeric,
+        cluster_data,
         x='tenure',
         y='monthly_charges',
         color='Cluster',
-        symbol='churn',
+        symbol='churn' if 'churn' in cluster_data.columns else None,
         title="KMeans Clusters of Customers",
         template="plotly_white"
     )

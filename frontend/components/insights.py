@@ -83,6 +83,3 @@ def insights_tab(df):
         - **Actionable Strategies:** These insights suggest targeted retention strategies—such as revising contract terms or pricing for high-risk segments—could reduce churn.
         - **Advanced Analysis:** Consider employing predictive modeling techniques (e.g., logistic regression or decision trees) to further quantify the impact of these factors.
         """)
-        
-
-

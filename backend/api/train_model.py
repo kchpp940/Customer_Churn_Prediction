@@ -39,9 +39,6 @@ ENGINE = create_engine(
     f"postgresql://{DB_USER}:{DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
 )
 
-REPORTS_DIR = os.getenv('REPORTS_DIR', 'reports')
-MODEL_PATH  = os.getenv('MODEL_PATH', 'model.pkl')
-
 # ─── 1) Load & Feature–Engineer ───────────────────────────────────────────────
 def load_and_engineer() -> pd.DataFrame:
     df = pd.read_sql("SELECT * FROM customers", ENGINE)
@@ -155,14 +152,14 @@ def find_best_threshold(y_true, y_proba):
 
 # ─── 5) Evaluate & Report ────────────────────────────────────────────────────
 def evaluate_and_report(model, X_test, y_test, threshold):
-    os.makedirs(REPORTS_DIR, exist_ok=True)
+    os.makedirs('reports', exist_ok=True)
 
     proba = model.predict_proba(X_test)[:,1]
     preds = (proba >= threshold).astype(int)
 
     # Classification report
     cr = classification_report(y_test, preds)
-    with open(os.path.join(REPORTS_DIR, 'classification_report.txt'),'w') as f:
+    with open('reports/classification_report.txt','w') as f:
         f.write(cr)
 
     # Confusion matrix
@@ -175,13 +172,13 @@ def evaluate_and_report(model, X_test, y_test, threshold):
     for i in (0,1):
         for j in (0,1):
             ax.text(j, i, cm[i,j], ha='center', va='center')
-    fig.savefig(os.path.join(REPORTS_DIR, 'confusion_matrix.png'))
+    fig.savefig('reports/confusion_matrix.png')
     plt.close(fig)
 
     # ROC curve
     fig2, ax2 = plt.subplots()
     RocCurveDisplay.from_predictions(y_test, proba, ax=ax2)
-    fig2.savefig(os.path.join(REPORTS_DIR, 'roc_curve.png'))
+    fig2.savefig('reports/roc_curve.png')
     plt.close(fig2)
 
     # Markdown summary
@@ -202,7 +199,7 @@ Edit
 
 ![](confusion_matrix.png) ![](roc_curve.png)
 """
-    with open(os.path.join(REPORTS_DIR, 'model_report.md'),'w') as f:
+    with open('reports/model_report.md','w') as f:
         f.write(md)
 
 # ─── 6) Main ─────────────────────────────────────────────────────────────────
@@ -232,6 +229,6 @@ if __name__ == '__main__':
     evaluate_and_report(gbm_pipe, X_test, y_test, thr)
 
     # Persist model
-    with open(MODEL_PATH,'wb') as f:
+    with open('model.pkl','wb') as f:
         pickle.dump(gbm_pipe, f)
     print("✅ Done. Model and reports are saved.")

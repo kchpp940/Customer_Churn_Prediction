@@ -8,7 +8,7 @@ API_URL = os.getenv("API_URL", "http://backend:8000")
 def prediction_form():
     st.header("🔮 Customer Churn Prediction")
     st.markdown(
-        "Fill in the customer's profile below. "
+        "Fill in the customer’s profile below. "
         "Hover over any input for guidance on how to choose."
     )
     with st.form("prediction_form"):
@@ -36,7 +36,7 @@ def prediction_form():
         gender = st.selectbox(
             "👤 Gender",
             ["Female", "Male"],
-            help="Select the customer's reported gender."
+            help="Select the customer’s reported gender."
         )
         senior_citizen = st.selectbox(
             "🧓 Senior Citizen",

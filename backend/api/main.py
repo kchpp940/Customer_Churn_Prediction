@@ -5,15 +5,12 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, conint, confloat, constr
 import pickle
 import pandas as pd
-import os
-
-MODEL_PATH = os.getenv("MODEL_PATH", "model.pkl")
 
 app = FastAPI(title="Customer Churn Prediction API")
 
 # --- Load the Trained Model ---
 try:
-    with open(MODEL_PATH, 'rb') as f:
+    with open('model.pkl', 'rb') as f:
         model = pickle.load(f)
 except Exception as e:
     model = None

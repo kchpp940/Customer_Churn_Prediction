@@ -6,7 +6,7 @@ pandas
 numpy
 xgboost
 joblib
-scikit-learn
+scikit-learn  
 matplotlib
 imbalanced-learn
 lightgbm
