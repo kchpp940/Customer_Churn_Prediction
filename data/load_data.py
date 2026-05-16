@@ -1,23 +1,37 @@
 # data/load_data.py
 
+import os
+import sys
 import pandas as pd
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 
-# --- Configuration ---
-db_user = 'user'
-db_password = 'password'
-db_host = 'localhost'
-db_port = '5432'
-db_name = 'churn_db'
-csv_file_path = 'data/Telco-Customer-Churn.csv'  # ensure the CSV is placed in the data folder
+# --- Configuration (from environment, with defaults) ---
+db_user = os.getenv('DB_USER', 'user')
+db_password = os.getenv('DB_PASSWORD', 'password')
+db_host = os.getenv('DB_HOST', 'localhost')
+db_port = os.getenv('DB_PORT', '5432')
+db_name = os.getenv('DB_NAME', 'churn_db')
+csv_file_path = os.getenv('CSV_PATH', '/app/Telco-Customer-Churn.csv')
 
 # --- Create database engine ---
 engine = create_engine(f'postgresql://{db_user}:{db_password}@{db_host}:{db_port}/{db_name}')
 
+# --- Check if data already exists (idempotent) ---
+try:
+    with engine.connect() as conn:
+        result = conn.execute(text('SELECT COUNT(*) FROM customers'))
+        count = result.scalar()
+        if count > 0:
+            print(f"Data already exists ({count} rows), skipping import.")
+            sys.exit(0)
+        print("No data found, proceeding with import.")
+except Exception as e:
+    print(f"Table check failed (table may not exist yet): {e}")
+
 # --- Load CSV data ---
 try:
     df = pd.read_csv(csv_file_path)
-    print("CSV loaded successfully.")
+    print(f"CSV loaded successfully: {len(df)} rows")
 except Exception as e:
     print("Error loading CSV:", e)
     exit(1)
@@ -65,10 +79,6 @@ dropped_rows = initial_rows - df.shape[0]
 if dropped_rows > 0:
     print(f"Dropped {dropped_rows} rows due to non-numeric TotalCharges.")
 
-# --- Optionally, impute or fill missing values for other columns if needed ---
-# For example, fill missing values in 'payment_method' with the mode:
-# df['payment_method'].fillna(df['payment_method'].mode()[0], inplace=True)
-
 # --- Remove duplicate records based on the primary key ('customer_id') ---
 initial_rows = df.shape[0]
 df = df.drop_duplicates(subset=['customer_id'])
@@ -82,6 +92,7 @@ df['senior_citizen'] = df['senior_citizen'].astype(int)
 # --- Insert Data into the Database ---
 try:
     df.to_sql('customers', engine, if_exists='append', index=False)
-    print("Data loaded into the 'customers' table successfully.")
+    print(f"Successfully loaded {len(df)} rows into the 'customers' table.")
 except Exception as e:
     print("Error inserting data into the database:", e)
+    exit(1)

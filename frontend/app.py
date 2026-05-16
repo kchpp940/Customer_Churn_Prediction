@@ -12,7 +12,6 @@ from components.plots import (
 )
 from components.insights import insights_tab
 from components.prediction import prediction_form
-from components.retrain import retrain_model
 from components.about import about_tab
 
 # Set page configuration
@@ -34,7 +33,7 @@ def main():
     filtered_data = filter_data(data)
 
     # Create tabs with icons
-    tabs = st.tabs(["🏠 Overview", "📊 Insights", "🔮 Prediction", "🔄 Retrain", "ℹ️ About"])
+    tabs = st.tabs(["🏠 Overview", "📊 Insights", "🔮 Prediction", "ℹ️ About"])
 
     # --- Overview Tab ---
     with tabs[0]:
@@ -134,12 +133,8 @@ def main():
         st.markdown("Enter customer details below to predict churn using our trained model.")
         prediction_form()
 
-    # --- Retrain Tab ---
-    with tabs[3]:
-        retrain_model()
-
     # --- About Tab ---
-    with tabs[4]:
+    with tabs[3]:
         about_tab()
 if __name__ == "__main__":
     main()

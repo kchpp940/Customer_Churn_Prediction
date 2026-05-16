@@ -1,0 +1,46 @@
+{
+  "metrics": {
+    "accuracy": 0.8,
+    "roc_auc": 0.8266666666666667,
+    "f1_score": 0.6363636363636364,
+    "threshold": 0.30000000000000004,
+    "classification_report": {
+      "0": {
+        "precision": 0.8928571428571429,
+        "recall": 0.8333333333333334,
+        "f1-score": 0.8620689655172413,
+        "support": 30.0
+      },
+      "1": {
+        "precision": 0.5833333333333334,
+        "recall": 0.7,
+        "f1-score": 0.6363636363636364,
+        "support": 10.0
+      },
+      "accuracy": 0.8,
+      "macro avg": {
+        "precision": 0.7380952380952381,
+        "recall": 0.7666666666666666,
+        "f1-score": 0.7492163009404389,
+        "support": 40.0
+      },
+      "weighted avg": {
+        "precision": 0.8154761904761905,
+        "recall": 0.8,
+        "f1-score": 0.80564263322884,
+        "support": 40.0
+      }
+    },
+    "best_params": {
+      "model__subsample": 1.0,
+      "model__n_estimators": 100,
+      "model__max_depth": 3,
+      "model__learning_rate": 0.05
+    },
+    "train_samples": 160,
+    "test_samples": 40
+  },
+  "threshold": 0.30000000000000004,
+  "updated_at": "2026-05-16T01:59:51.339988Z",
+  "version": 1778896791
+}

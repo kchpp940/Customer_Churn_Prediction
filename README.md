@@ -141,14 +141,45 @@ The project uses a **Gradient Boosting Classifier** with hyperparameter tuning v
    cd customer-churn-prediction
    ```
 
-2. Start the application:
+2. Configure environment (optional):
    ```bash
-   docker-compose up -d
+   cp .env.example .env
    ```
 
-3. Access the components:
+3. Start the application:
+   ```bash
+   docker compose up -d --build
+   ```
+
+4. Access the components:
    - Streamlit Dashboard: http://localhost:8501
    - FastAPI Documentation: http://localhost:8000/docs
+   - Health Check: http://localhost:8000/health
+
+### Startup Flow
+
+The Docker Compose setup automatically handles:
+1. **PostgreSQL** starts with health check
+2. **db-init** creates tables and imports CSV data (idempotent - skips if data exists)
+3. **Backend** waits for DB + data, loads model file
+4. **Frontend** waits for backend healthy, uses `API_URL` to connect
+
+### Debugging Failures
+
+- **Missing table**: Check `docker logs churn_db_init` for import errors
+- **Model not loaded**: Check `docker logs churn_api` for model file path issues
+- **Frontend can't reach backend**: Verify `API_URL` env var in frontend container
+
+```bash
+# Check all services
+docker compose ps
+
+# View logs for a specific service
+docker logs churn_postgres    # database
+docker logs churn_db_init     # data import
+docker logs churn_api         # backend
+docker logs churn_dashboard   # frontend
+```
 
 ### Manual Setup (Without Docker)
 
@@ -170,7 +201,7 @@ The project uses a **Gradient Boosting Classifier** with hyperparameter tuning v
    ```bash
    cd frontend
    pip install -r requirements.txt
-   streamlit run app.py
+   API_URL=http://localhost:8000 streamlit run app.py
    ```
 
 ## 📚 API Documentation
