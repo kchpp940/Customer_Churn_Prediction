@@ -4,83 +4,47 @@ services:
 
   postgres:
     image: postgres:15-alpine
-    container_name: churn_postgres
+    container_name: postgres_db
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
-      POSTGRES_DB: ${POSTGRES_DB:-churn_db}
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: churn_db
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./postgres:/docker-entrypoint-initdb.d:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-user} -d ${POSTGRES_DB:-churn_db}"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-      start_period: 10s
-    restart: unless-stopped
-
-  db-init:
-    build: ./data
-    container_name: churn_db_init
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      DB_USER: ${DB_USER:-user}
-      DB_PASSWORD: ${DB_PASSWORD:-password}
-      DB_HOST: postgres
-      DB_PORT: "5432"
-      DB_NAME: ${DB_NAME:-churn_db}
-      CSV_PATH: /app/Telco-Customer-Churn.csv
 
   backend:
     build: ./backend
     container_name: churn_api
     ports:
-      - "${BACKEND_PORT:-8000}:8000"
+      - "8000:8000"
     depends_on:
-      postgres:
-        condition: service_healthy
-      db-init:
-        condition: service_completed_successfully
+      - postgres
     volumes:
       - ./backend:/usr/src/app
     environment:
-      DB_USER: ${DB_USER:-user}
-      DB_PASSWORD: ${DB_PASSWORD:-password}
-      DB_HOST: postgres
-      DB_PORT: "5432"
-      DB_NAME: ${DB_NAME:-churn_db}
-      MODEL_PATH: /usr/src/app/model.pkl
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 15s
-    restart: unless-stopped
+      DB_USER:     user
+      DB_PASSWORD: password
+      DB_HOST:     postgres   
+      DB_PORT:     "5432"
+      DB_NAME:     churn_db
 
   frontend:
     build: ./frontend
     container_name: churn_dashboard
     ports:
-      - "${FRONTEND_PORT:-8501}:8501"
+      - "8501:8501"
     depends_on:
-      backend:
-        condition: service_healthy
+      - backend
     volumes:
       - ./frontend:/app
     environment:
-      DB_HOST: postgres
-      DB_USER: ${DB_USER:-user}
-      DB_PASSWORD: ${DB_PASSWORD:-password}
-      DB_PORT: "5432"
-      DB_NAME: ${DB_NAME:-churn_db}
-      API_URL: ${API_URL:-http://backend:8000}
-    restart: unless-stopped
+      DB_HOST:     postgres
+      DB_USER:     user
+      DB_PASSWORD: password
+      DB_PORT:     "5432"
+      DB_NAME:     churn_db
 
 volumes:
   pgdata:
