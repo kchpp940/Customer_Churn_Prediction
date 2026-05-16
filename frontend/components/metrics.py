@@ -1,37 +1,18 @@
 import streamlit as st
-from metrics_calculator import calculate_summary_metrics
-
-
-def _safe_metric(label, value, fmt="{:.2f}", suffix=""):
-    if value is None:
-        st.metric(label, "—")
-    else:
-        st.metric(label, f"{fmt.format(value)}{suffix}")
-
 
 def display_summary_metrics(df):
-    if df.empty:
-        st.info("ℹ️ No data available to display metrics.")
-        return
-
-    metrics = calculate_summary_metrics(df)
-
+    total_customers = df.shape[0]
+    churn_rate = (df['churn'].str.lower() == 'yes').mean() * 100
+    avg_monthly_charges = df['monthly_charges'].mean()
+    avg_tenure = df['tenure'].mean()
+    
     col1, col2, col3, col4 = st.columns(4)
-    with col1:
-        _safe_metric("👥 Total Customers", metrics['total_customers'], fmt="{:,.0f}")
-    with col2:
-        _safe_metric("📉 Churn Rate (%)", metrics['churn_rate'], suffix="%")
-    with col3:
-        _safe_metric("💰 Avg. Monthly Charges", metrics['avg_monthly_charges'], fmt="${:.2f}")
-    with col4:
-        _safe_metric("⏳ Avg. Tenure (months)", metrics['avg_tenure'], fmt="{:.1f}")
-
+    col1.metric("👥 Total Customers", total_customers)
+    col2.metric("📉 Churn Rate (%)", f"{churn_rate:.2f}%")
+    col3.metric("💰 Avg. Monthly Charges", f"${avg_monthly_charges:.2f}")
+    col4.metric("⏳ Avg. Tenure (months)", f"{avg_tenure:.1f}")
 
 def download_filtered_data(df):
-    if df.empty:
-        st.info("ℹ️ No data available for download.")
-        return
-
     csv = df.to_csv(index=False).encode('utf-8')
     st.download_button(
         label="📥 Download Filtered Data as CSV",
