@@ -1,34 +1,19 @@
 # backend/main.py
 
-import time
-from typing import List, Dict, Any
-from datetime import datetime, timezone
+from typing import List
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, conint, confloat, constr
 import pickle
 import pandas as pd
 
-from health import (
-    MODEL_PATH,
-    run_lightweight_checks,
-    run_detailed_checks,
-    determine_lightweight_status,
-    determine_detailed_status,
-    get_uptime,
-    check_model_meta
-)
-
 app = FastAPI(title="Customer Churn Prediction API")
 
-SERVICE_START_TIME = time.time()
-
-model = None
-model_load_error = None
+# --- Load the Trained Model ---
 try:
-    with open(MODEL_PATH, 'rb') as f:
+    with open('model.pkl', 'rb') as f:
         model = pickle.load(f)
 except Exception as e:
-    model_load_error = str(e)
+    model = None
     print("Error loading the model:", e)
 
 # --- Define Input Schema ---
@@ -116,66 +101,7 @@ async def predict_churn(data: CustomerInput):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Prediction error: {e}")
 
-
-# ============== Health Check Endpoints ==============
-
-class HealthResponse(BaseModel):
-    status: str
-    service: str
-    uptime_seconds: float
-    uptime: str
-    started_at: str
-    checks: Dict[str, Any]
-
-
-class HealthDetailsResponse(BaseModel):
-    status: str
-    service: str
-    version: str
-    uptime_seconds: float
-    uptime: str
-    started_at: str
-    timestamp: str
-    checks: Dict[str, Any]
-
-
-@app.get("/health", response_model=HealthResponse, tags=["health"])
-async def health_check():
-    """
-    轻量级健康检查 - 供部署平台判断服务是否可接流量。
-    只检查 API 进程存活和模型是否可用，不依赖数据库。
-    """
-    checks = run_lightweight_checks(model)
-    return {
-        "status": determine_lightweight_status(checks),
-        "service": "churn-prediction-api",
-        "uptime_seconds": round(time.time() - SERVICE_START_TIME, 2),
-        "uptime": get_uptime(SERVICE_START_TIME),
-        "started_at": datetime.fromtimestamp(SERVICE_START_TIME, tz=timezone.utc).isoformat(),
-        "checks": checks
-    }
-
-
-@app.get("/health/details", response_model=HealthDetailsResponse, tags=["health"])
-async def health_details():
-    """
-    详细诊断 - 供开发排障用。
-    包含模型、数据库、训练产物、配置四块。
-    数据库不可用时标记为 degraded，不影响整体服务可用性判断。
-    """
-    checks = run_detailed_checks(model, model_load_error)
-    meta_info = check_model_meta()
-
-    version = meta_info.get("version", "unknown")
-    version_str = str(version) if version is not None else "unknown"
-
-    return {
-        "status": determine_detailed_status(checks),
-        "service": "churn-prediction-api",
-        "version": version_str,
-        "uptime_seconds": round(time.time() - SERVICE_START_TIME, 2),
-        "uptime": get_uptime(SERVICE_START_TIME),
-        "started_at": datetime.fromtimestamp(SERVICE_START_TIME, tz=timezone.utc).isoformat(),
-        "timestamp": datetime.now(tz=timezone.utc).isoformat(),
-        "checks": checks
-    }
+# --- Health Check ---
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
