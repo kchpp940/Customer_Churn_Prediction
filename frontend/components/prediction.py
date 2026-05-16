@@ -1,18 +1,44 @@
 import streamlit as st
 import requests
 import os
+import json
 
-# Try to read from the environment, defaulting to the Compose service name:
 API_URL = os.getenv("API_URL", "http://backend:8000")
+
+
+def display_api_error(response):
+    try:
+        error_data = response.json()
+        if isinstance(error_data, dict) and "detail" in error_data:
+            detail = error_data["detail"]
+            if isinstance(detail, dict):
+                code = detail.get("error_code", "")
+                msg = detail.get("message", str(response.text))
+                suggestion = detail.get("suggestion", "")
+
+                if code:
+                    error_msg = f"[{code}] {msg}"
+                else:
+                    error_msg = msg
+
+                if suggestion:
+                    error_msg += f"\n\n💡 {suggestion}"
+
+                st.error(error_msg)
+                return
+
+        st.error(f"请求失败 ({response.status_code}): {response.text}")
+    except (json.JSONDecodeError, AttributeError):
+        st.error(f"请求失败 ({response.status_code}): {response.text}")
+
 
 def prediction_form():
     st.header("🔮 Customer Churn Prediction")
     st.markdown(
-        "Fill in the customer’s profile below. "
+        "Fill in the customer's profile below. "
         "Hover over any input for guidance on how to choose."
     )
     with st.form("prediction_form"):
-        # --- Numeric Inputs ---
         tenure = st.number_input(
             "⏳ Tenure (months)",
             min_value=0, max_value=100, value=12,
@@ -24,7 +50,6 @@ def prediction_form():
             help="What the customer pays every month, on average."
         )
 
-        # --- Core Categorical Inputs ---
         contract = st.selectbox(
             "📄 Contract Type",
             ["Month-to-month", "One year", "Two year"],
@@ -36,7 +61,7 @@ def prediction_form():
         gender = st.selectbox(
             "👤 Gender",
             ["Female", "Male"],
-            help="Select the customer’s reported gender."
+            help="Select the customer's reported gender."
         )
         senior_citizen = st.selectbox(
             "🧓 Senior Citizen",
@@ -55,7 +80,6 @@ def prediction_form():
             help="Whether the customer has dependents."
         )
 
-        # --- Network & Billing Inputs ---
         internet_service = st.selectbox(
             "🌐 Internet Service",
             ["DSL", "Fiber optic", "No"],
@@ -78,7 +102,6 @@ def prediction_form():
             )
         )
 
-        # --- Services Multiselect ---
         services_list = st.multiselect(
             "🛎️ Optional Services",
             ["Multiple Lines", "Online Security", "Online Backup",
@@ -105,7 +128,7 @@ def prediction_form():
                 "services_list": services_list
             }
             try:
-                response = requests.post(f"{API_URL}/predict", json=payload)
+                response = requests.post(f"{API_URL}/predict", json=payload, timeout=30)
                 if response.status_code == 200:
                     result = response.json()
                     st.success(
@@ -113,6 +136,10 @@ def prediction_form():
                         f"**Churn Probability:** {result['probability']:.2%}"
                     )
                 else:
-                    st.error(f"Prediction failed ({response.status_code}): {response.text}")
+                    display_api_error(response)
+            except requests.ConnectionError:
+                st.error("无法连接到后端服务，请检查服务是否启动。")
+            except requests.Timeout:
+                st.error("请求超时，请稍后重试。")
             except Exception as e:
-                st.error(f"Error: {e}")
+                st.error(f"请求出错: {e}")
