@@ -1,153 +1,141 @@
-# backend/main.py
-
 import os
-import sys
-import io
-import traceback
-from typing import List
-from contextlib import redirect_stdout
-
+import json
+import time
+from datetime import datetime
+from typing import List, Dict, Any
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from pydantic import BaseModel, conint, confloat, constr
 import pandas as pd
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from model_artifacts import (
-    load_active_artifacts,
-    migrate_legacy_if_needed,
-    run_training_pipeline,
-    ACTIVE_MODEL_DIR
+from features import (
+    build_training_data,
+    build_prediction_data,
+    validate_training_columns
 )
+from model_service import get_model_service
+from trainer import train_model
 
 app = FastAPI(title="Customer Churn Prediction API")
 
-migrate_legacy_if_needed()
-model, manifest, threshold = load_active_artifacts()
+model_service = get_model_service()
+
+MODEL_PATH = os.getenv('MODEL_PATH', 'model.pkl')
+META_PATH = os.getenv('META_PATH', 'model_meta.json')
 
 
 class CustomerInput(BaseModel):
-    tenure:        conint(ge=0)
+    tenure: conint(ge=0)
     monthly_charges: confloat(ge=0.0)
-    contract:      constr(strict=True)
-    gender:        constr(strict=True)
+    contract: constr(strict=True)
+    gender: constr(strict=True)
     senior_citizen: conint(ge=0, le=1)
-    partner:       constr(strict=True)
-    dependents:    constr(strict=True)
-    internet_service:  constr(strict=True)
+    partner: constr(strict=True)
+    dependents: constr(strict=True)
+    internet_service: constr(strict=True)
     paperless_billing: constr(strict=True)
-    payment_method:    constr(strict=True)
-    services_list:    List[constr(strict=True)] = []
+    payment_method: constr(strict=True)
+    services_list: List[constr(strict=True)] = []
 
 
-def make_feature_df(data: CustomerInput) -> pd.DataFrame:
-    d = data.dict()
+def save_model_artifacts(model_bytes: bytes, meta: Dict[str, Any]) -> None:
+    tmp_model = MODEL_PATH + '.tmp'
+    tmp_meta = META_PATH + '.tmp'
 
-    d['total_charges'] = d['tenure'] * d['monthly_charges']
-    d['avg_charge_per_month'] = d['total_charges'] / (d['tenure'] + 1e-6)
+    with open(tmp_model, 'wb') as f:
+        f.write(model_bytes)
 
-    t = d['tenure']
-    if t <= 12:
-        d['tenure_bucket'] = '0-12'
-    elif t <= 24:
-        d['tenure_bucket'] = '12-24'
-    elif t <= 48:
-        d['tenure_bucket'] = '24-48'
-    else:
-        d['tenure_bucket'] = '48+'
+    with open(tmp_meta, 'w') as f:
+        json.dump(meta, f, indent=2, default=str)
 
-    svc_map = {
-        "Multiple Lines":     "multiple_lines",
-        "Online Security":    "online_security",
-        "Online Backup":      "online_backup",
-        "Device Protection":  "device_protection",
-        "Tech Support":       "tech_support",
-        "Streaming TV":       "streaming_tv",
-        "Streaming Movies":   "streaming_movies",
-    }
-    for col in svc_map.values():
-        d[col] = "No"
-    for svc in d.pop('services_list', []):
-        key = svc_map.get(svc)
-        if key:
-            d[key] = "Yes"
-
-    d['services_count'] = sum(1 for col in svc_map.values() if d[col] == "Yes")
-
-    cols = [
-        'tenure', 'monthly_charges', 'total_charges', 'avg_charge_per_month',
-        'services_count', 'contract', 'gender', 'senior_citizen', 'partner',
-        'dependents', 'internet_service', 'paperless_billing', 'payment_method',
-        'multiple_lines', 'online_security', 'online_backup',
-        'device_protection', 'tech_support', 'streaming_tv', 'streaming_movies',
-        'tenure_bucket'
-    ]
-    return pd.DataFrame([d], columns=cols)
+    os.replace(tmp_model, MODEL_PATH)
+    os.replace(tmp_meta, META_PATH)
 
 
 @app.post("/predict")
 async def predict_churn(data: CustomerInput):
-    global model, threshold
-    if model is None:
+    if not model_service.is_loaded():
         raise HTTPException(status_code=503, detail="Model not loaded")
 
     try:
-        df = make_feature_df(data)
-        proba = model.predict_proba(df)[0, 1]
+        df = build_prediction_data(data.dict())
+        proba = model_service.predict_proba(df)
+        threshold = model_service.get_threshold()
         prediction = "Yes" if proba >= threshold else "No"
-        return {"prediction": prediction, "probability": float(proba)}
+        return {
+            "prediction": prediction,
+            "probability": proba,
+            "threshold": threshold
+        }
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Prediction error: {e}")
-
-
-@app.get("/model-info")
-async def model_info():
-    if manifest is None:
-        raise HTTPException(status_code=503, detail="Model not loaded")
-    return manifest
+        raise HTTPException(status_code=500, detail=f"Prediction error: {str(e)}")
 
 
 @app.post("/retrain")
 async def retrain_model(file: UploadFile = File(...)):
-    global model, manifest, threshold
+    if not file.filename or not file.filename.endswith('.csv'):
+        raise HTTPException(status_code=400, detail="File must be a CSV")
+
     try:
-        contents = await file.read()
-        df = pd.read_csv(io.BytesIO(contents))
+        df = pd.read_csv(file.file)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {str(e)}")
 
-        required_cols = [
-            'tenure', 'monthly_charges', 'total_charges', 'contract', 'gender',
-            'senior_citizen', 'partner', 'dependents', 'internet_service',
-            'multiple_lines', 'online_security', 'online_backup',
-            'device_protection', 'tech_support', 'streaming_tv', 'streaming_movies',
-            'paperless_billing', 'payment_method', 'churn'
-        ]
-        missing = [c for c in required_cols if c not in df.columns]
-        if missing:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Missing required columns: {', '.join(missing)}"
-            )
+    missing_cols = validate_training_columns(df)
+    if missing_cols:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Missing required columns: {', '.join(missing_cols)}"
+        )
 
-        os.makedirs(ACTIVE_MODEL_DIR, exist_ok=True)
+    try:
+        training_df = build_training_data(df)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Data preprocessing failed: {str(e)}")
 
-        logs_capture = io.StringIO()
-        with redirect_stdout(logs_capture):
-            new_manifest = run_training_pipeline(df)
+    try:
+        result = train_model(training_df)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Training failed: {str(e)}")
 
-        model, manifest, threshold = load_active_artifacts()
+    try:
+        metrics = result['metrics']
+        meta = {
+            "metrics": metrics,
+            "threshold": float(metrics.get('threshold', 0.5)),
+            "updated_at": datetime.utcnow().isoformat() + "Z",
+            "version": int(time.time())
+        }
+
+        save_model_artifacts(result['model_bytes'], meta)
+
+        model_service.reload()
 
         return {
             "status": "success",
-            "model_id": new_manifest["model_id"],
-            "accuracy": new_manifest["metrics"]["accuracy"],
-            "classification_report": new_manifest["classification_report_summary"]
+            "message": "Model retrained and deployed successfully",
+            "data": {
+                "model_version": meta["version"],
+                "updated_at": meta["updated_at"],
+                "metrics": metrics
+            }
         }
-    except HTTPException:
-        raise
     except Exception as e:
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"Retraining failed: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to deploy model: {str(e)}")
+
+
+@app.get("/model/info")
+async def get_model_info():
+    meta = model_service.get_meta()
+    return {
+        "loaded": model_service.is_loaded(),
+        "threshold": model_service.get_threshold(),
+        "meta": meta
+    }
 
 
 @app.get("/health")
 async def health():
-    return {"status": "ok"}
+    return {
+        "status": "ok",
+        "model_loaded": model_service.is_loaded()
+    }
